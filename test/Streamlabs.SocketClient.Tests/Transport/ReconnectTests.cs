@@ -370,7 +370,7 @@ public sealed class ReconnectTests : IAsyncDisposable
     public async Task Dispose_during_pending_ConnectAsync_stops_the_session()
     {
         _server.Behavior = _ => ServerBehavior.NoHandshake;
-        var client = CreateClient(configure: o => o.ConnectionTimeout = TimeSpan.FromSeconds(2));
+        using var client = CreateClient(configure: o => o.ConnectionTimeout = TimeSpan.FromSeconds(2));
 
         var connect = client.ConnectAsync();
         var pending = await _server.NextConnectionAsync();
@@ -644,7 +644,7 @@ public sealed class ReconnectTests : IAsyncDisposable
     public async Task Dispose_during_backoff_stops_reconnecting()
     {
         _server.Behavior = _ => ServerBehavior.RejectHttp;
-        var client = CreateClient(configure: o =>
+        using var client = CreateClient(configure: o =>
         {
             o.ReconnectionDelay = TimeSpan.FromMilliseconds(300);
             o.ReconnectionDelayMax = TimeSpan.FromMilliseconds(300);

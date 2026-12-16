@@ -317,13 +317,7 @@ internal sealed class SocketIoConnection : IDisposable
 
                 if (!result.EndOfMessage || fragments is not null)
                 {
-                    fragments ??= new byte[BufferSize * 2];
-                    if (fragments.Length < length + result.Count)
-                    {
-                        Array.Resize(ref fragments, Math.Max(fragments.Length * 2, length + result.Count));
-                    }
-
-                    Buffer.BlockCopy(_buffer, 0, fragments, length, result.Count);
+                    fragments = AppendFragment(fragments, length, result.Count);
                 }
 
                 length += result.Count;
@@ -337,6 +331,21 @@ internal sealed class SocketIoConnection : IDisposable
 
             return Encoding.UTF8.GetString(fragments ?? _buffer, 0, length);
         }
+    }
+
+    /// <summary>
+    /// Appends the current contents of the receive buffer to the fragment buffer, growing it as needed.
+    /// </summary>
+    private byte[] AppendFragment(byte[]? fragments, int length, int count)
+    {
+        fragments ??= new byte[BufferSize * 2];
+        if (fragments.Length < length + count)
+        {
+            Array.Resize(ref fragments, Math.Max(fragments.Length * 2, length + count));
+        }
+
+        Buffer.BlockCopy(_buffer, 0, fragments, length, count);
+        return fragments;
     }
 
     private async Task SendAsync(string text, CancellationToken cancellationToken)

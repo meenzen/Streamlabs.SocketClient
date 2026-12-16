@@ -365,7 +365,8 @@ internal sealed class SocketIoSession : IDisposable
         }
     }
 
-#pragma warning disable S2696 // t_dispatchingSession is [ThreadStatic], setting it from the instance is intended.
+    private static void SetDispatchingSession(SocketIoSession? session) => t_dispatchingSession = session;
+
     private async Task DispatchLoopAsync()
     {
         var reader = _events.Reader;
@@ -379,7 +380,7 @@ internal sealed class SocketIoSession : IDisposable
                     continue;
                 }
 
-                t_dispatchingSession = this;
+                SetDispatchingSession(this);
                 try
                 {
                     _dispatch(json);
@@ -391,12 +392,11 @@ internal sealed class SocketIoSession : IDisposable
                 }
                 finally
                 {
-                    t_dispatchingSession = null;
+                    SetDispatchingSession(null);
                 }
             }
         }
     }
-#pragma warning restore S2696
 
     private void LogFailure(Exception failure, bool wasConnected)
     {

@@ -47,7 +47,7 @@ internal sealed class SocketIoProtocolTests
         var packet = SocketIoProtocol.Parse("""42/admin,17["event",1]""");
 
         packet.Kind.Should().Be(PacketKind.Event);
-        packet.Namespace.Should().Be("/admin");
+        packet.SocketNamespace.Should().Be("/admin");
         packet.AckId.Should().Be(17);
         packet.Payload.Should().Be("[1]");
         SocketIoProtocol.CreateAck(17).Should().Be("4317[]");

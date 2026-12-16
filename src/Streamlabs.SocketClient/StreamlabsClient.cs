@@ -264,14 +264,15 @@ public sealed class StreamlabsClient : IStreamlabsClient
 
             // Published before starting, so Dispose can stop a session whose first attempt is still running.
             var session = new SocketIoSession(endpoint, options, _logger, Dispatch);
-            Volatile.Write(ref _session, session);
-            Volatile.Write(ref _starting, session);
             try
             {
+                Volatile.Write(ref _session, session);
+                Volatile.Write(ref _starting, session);
                 await session.StartAsync().ConfigureAwait(false);
             }
             catch
             {
+                session.Dispose();
                 Interlocked.CompareExchange(ref _session, null, session);
                 ThrowIfDisposed();
                 throw;

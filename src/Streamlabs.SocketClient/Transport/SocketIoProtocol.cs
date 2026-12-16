@@ -27,12 +27,12 @@ internal enum PacketKind
 internal sealed record Packet(
     PacketKind Kind,
     string Payload = "",
-    string Namespace = SocketIoProtocol.DefaultNamespace,
+    string SocketNamespace = SocketIoProtocol.DefaultNamespace,
     string? EventName = null,
     int? AckId = null
 )
 {
-    public bool IsDefaultNamespace => Namespace == SocketIoProtocol.DefaultNamespace;
+    public bool IsDefaultNamespace => SocketNamespace == SocketIoProtocol.DefaultNamespace;
 }
 
 internal sealed record EngineIoHandshake(string SessionId, TimeSpan PingInterval, TimeSpan PingTimeout);
