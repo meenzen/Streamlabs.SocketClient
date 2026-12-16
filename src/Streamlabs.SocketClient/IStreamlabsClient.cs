@@ -17,6 +17,12 @@ public interface IStreamlabsClient : IDisposable
     Task DisconnectAsync();
 
     /// <summary>
+    /// Whether the client currently has an established connection to the Streamlabs socket API.
+    /// While the client is reconnecting, this is false.
+    /// </summary>
+    bool IsConnected { get; }
+
+    /// <summary>
     /// Allows executing the entire event pipeline using a raw json payload.
     /// </summary>
     /// <param name="json">The raw json payload.</param>

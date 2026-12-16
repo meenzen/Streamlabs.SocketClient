@@ -16,6 +16,10 @@
     <PackageReference Include="TUnit" Version="1.95.0" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Used to host a fake Socket.IO server for the connection tests. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Streamlabs.SocketClient\Streamlabs.SocketClient.csproj" />
   </ItemGroup>
   <ItemGroup>

@@ -1,101 +1,34 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using SocketIO.Core;
-using SocketIOClient;
-using SocketIOClient.Transport;
 using Streamlabs.SocketClient.Events;
 using Streamlabs.SocketClient.Events.Abstractions;
 using Streamlabs.SocketClient.InternalExtensions;
 using Streamlabs.SocketClient.Messages;
+using Streamlabs.SocketClient.Transport;
 
 namespace Streamlabs.SocketClient;
 
 public sealed class StreamlabsClient : IStreamlabsClient
 {
-    private readonly SocketIOClient.SocketIO _client;
     private readonly ILogger<StreamlabsClient> _logger;
+    private readonly IOptions<StreamlabsOptions> _options;
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private SocketIoSession? _session;
+
+    /// <summary>
+    /// The session whose first connection attempt is in progress, so DisconnectAsync can interrupt it.
+    /// </summary>
+    private SocketIoSession? _starting;
+    private volatile bool _disposed;
 
     public StreamlabsClient(ILogger<StreamlabsClient> logger, IOptions<StreamlabsOptions> options)
     {
         _logger = logger;
-
-        _client = new SocketIOClient.SocketIO(
-            options.Value.Url,
-            new SocketIOOptions
-            {
-                Transport = TransportProtocol.WebSocket,
-                EIO = EngineIO.V3,
-                Query = [new KeyValuePair<string, string>("token", options.Value.Token)],
-                Reconnection = options.Value.Reconnection,
-            }
-        );
-
-        _client.OnConnected += (_, _) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Streamlabs: WebSocket connected");
-            }
-        };
-
-        _client.OnDisconnected += (_, _) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Streamlabs: WebSocket disconnected");
-            }
-        };
-
-        _client.OnError += (_, message) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Error))
-            {
-                _logger.LogError("Streamlabs: Error - {Message}", message);
-            }
-        };
-
-        _client.OnPing += (_, _) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Streamlabs: ping");
-            }
-        };
-
-        _client.OnPong += (_, time) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Streamlabs: pong - {Time}ms", time.TotalMilliseconds);
-            }
-        };
-
-        _client.OnReconnectAttempt += (_, attempt) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Streamlabs: Trying to reconnect - {Attempt}", attempt);
-            }
-        };
-
-        _client.OnReconnected += (_, attempt) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Streamlabs: Reconnected - {Attempt}", attempt);
-            }
-        };
-
-        _client.OnReconnectError += (_, exception) =>
-        {
-            if (_logger.IsEnabled(LogLevel.Error))
-            {
-                _logger.LogError(exception: exception, message: "Streamlabs: Failed to reconnect");
-            }
-        };
-
-        _client.On("event", OnEventInternal);
+        _options = options;
     }
+
+    /// <inheritdoc />
+    public bool IsConnected => Volatile.Read(ref _session)?.IsConnected ?? false;
 
     public event EventHandler<string>? OnEventRaw;
     public event EventHandler<IStreamlabsEvent>? OnEvent;
@@ -117,13 +50,12 @@ public sealed class StreamlabsClient : IStreamlabsClient
     public event EventHandler<AlertPlayingMessage>? OnSubscriptionPlaying;
     public event EventHandler<MuteVolumeEvent>? OnMuteVolume;
 
-    private void OnEventInternal(SocketIOResponse response) => Dispatch(response.ToString());
-
     public void Dispatch(string json)
     {
+        // Diagnostic logging must never prevent event delivery. Errors are still logged unguarded below.
         if (_logger.IsEnabled(LogLevel.Debug))
         {
-            _logger.LogDebug("Streamlabs: Event received - {Payload}", json);
+            SafeLog.Try(() => _logger.LogDebug("Streamlabs: Event received - {Payload}", json));
         }
 
         OnEventRaw?.Invoke(this, json);
@@ -142,9 +74,11 @@ public sealed class StreamlabsClient : IStreamlabsClient
 
         if (streamlabsEvents.Count > 1 && _logger.IsEnabled(LogLevel.Warning))
         {
-            _logger.LogWarning(
-                "Streamlabs: Multiple events received, normalizing - Count: {Count}",
-                streamlabsEvents.Count
+            SafeLog.Try(() =>
+                _logger.LogWarning(
+                    "Streamlabs: Multiple events received, normalizing - Count: {Count}",
+                    streamlabsEvents.Count
+                )
             );
         }
 
@@ -160,10 +94,12 @@ public sealed class StreamlabsClient : IStreamlabsClient
         {
             string? eventId = (streamlabsEvent as IHasEventId)?.EventId;
 
-            _logger.LogInformation(
-                "Streamlabs: Handling event - {{ Type: {Type}, EventId: {EventId} }}",
-                streamlabsEvent.GetType().Name,
-                eventId
+            SafeLog.Try(() =>
+                _logger.LogInformation(
+                    "Streamlabs: Handling event - {{ Type: {Type}, EventId: {EventId} }}",
+                    streamlabsEvent.GetType().Name,
+                    eventId
+                )
             );
         }
 
@@ -264,25 +200,208 @@ public sealed class StreamlabsClient : IStreamlabsClient
         }
     }
 
-    public void Dispose() => _client.Dispose();
-
-    public async Task ConnectAsync()
+    /// <summary>
+    /// Stops the client immediately, without waiting for a graceful disconnect.
+    /// Events that were not yet delivered to the event handlers are discarded.
+    /// </summary>
+    public void Dispose()
     {
-        if (_logger.IsEnabled(LogLevel.Information))
+        if (_disposed)
         {
-            _logger.LogInformation("Streamlabs: Connecting...");
+            return;
         }
 
-        await _client.ConnectAsync();
+        // Deliberately not taking the lifecycle lock: Dispose must not block. A ConnectAsync call that is in progress
+        // observes _disposed once its session returns and throws an ObjectDisposedException.
+        _disposed = true;
+        Interlocked.Exchange(ref _session, null)?.Dispose();
     }
 
+    /// <summary>
+    /// Starts the connection and waits for the first connection attempt to complete.
+    /// </summary>
+    /// <remarks>
+    /// If <see cref="StreamlabsOptions.Reconnection"/> is enabled (the default), this method does not throw when
+    /// the first attempt fails: the client keeps reconnecting in the background until <see cref="DisconnectAsync"/>
+    /// is called. Use <see cref="IsConnected"/> to check the connection state. If reconnection is disabled, a failed
+    /// attempt throws a <see cref="StreamlabsConnectionException"/>.
+    /// Calling this method while the client is already running has no effect.
+    /// </remarks>
+    public async Task ConnectAsync()
+    {
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+
+            var existing = Volatile.Read(ref _session);
+            if (existing is { IsRunning: true })
+            {
+                return;
+            }
+
+            if (existing is not null)
+            {
+                // The previous session gave up (reconnection disabled), replace it.
+                try
+                {
+                    await existing.StopAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    Interlocked.CompareExchange(ref _session, null, existing);
+                }
+            }
+
+            var options = _options.Value;
+            ValidateOptions(options);
+            var endpoint = SocketIoProtocol.BuildEndpoint(options.Url, options.Token);
+
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                SafeLog.Try(() => _logger.LogInformation("Streamlabs: Connecting..."));
+            }
+
+            // Published before starting, so Dispose can stop a session whose first attempt is still running.
+            var session = new SocketIoSession(endpoint, options, _logger, Dispatch);
+            Volatile.Write(ref _session, session);
+            Volatile.Write(ref _starting, session);
+            try
+            {
+                await session.StartAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                Interlocked.CompareExchange(ref _session, null, session);
+                ThrowIfDisposed();
+                throw;
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _starting, null, session);
+            }
+
+            if (_disposed)
+            {
+                session.Dispose();
+                ThrowIfDisposed();
+            }
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Disconnects and stops reconnecting. Events that were already received are delivered before this returns,
+    /// unless the event handlers take longer than <see cref="StreamlabsOptions.DispatchDrainTimeout"/>.
+    /// </summary>
+    /// <remarks>
+    /// This can safely be called from an event handler, in which case the remaining events are discarded.
+    /// </remarks>
     public async Task DisconnectAsync()
     {
-        if (_logger.IsEnabled(LogLevel.Information))
+        // A pending ConnectAsync holds the lock until its first attempt completes, which can take up to
+        // ConnectionTimeout. Abort that attempt instead of waiting for it.
+        Volatile.Read(ref _starting)?.Dispose();
+
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            _logger.LogInformation("Streamlabs: Disconnecting...");
+            var session = Volatile.Read(ref _session);
+            if (session is null)
+            {
+                return;
+            }
+
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                SafeLog.Try(() => _logger.LogInformation("Streamlabs: Disconnecting..."));
+            }
+
+            try
+            {
+                await session.StopAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _session, null, session);
+            }
+
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                SafeLog.Try(() => _logger.LogInformation("Streamlabs: WebSocket disconnected"));
+            }
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private void ThrowIfDisposed()
+    {
+#if NET8_0_OR_GREATER
+        ObjectDisposedException.ThrowIf(_disposed, this);
+#else
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(StreamlabsClient));
+        }
+#endif
+    }
+
+    private static void ValidateOptions(StreamlabsOptions options)
+    {
+        if (options.ReconnectionDelay <= TimeSpan.Zero)
+        {
+            throw new ArgumentException("ReconnectionDelay must be positive.", nameof(options));
         }
 
-        await _client.DisconnectAsync();
+        if (options.ReconnectionDelayMax < options.ReconnectionDelay)
+        {
+            throw new ArgumentException(
+                "ReconnectionDelayMax must be greater than or equal to ReconnectionDelay.",
+                nameof(options)
+            );
+        }
+
+        if (options.ReconnectionDelayMax > ReconnectBackoff.MaxDelay)
+        {
+            throw new ArgumentException(
+                $"ReconnectionDelayMax must not exceed {ReconnectBackoff.MaxDelay}.",
+                nameof(options)
+            );
+        }
+
+        ValidateTimeout(options.ConnectionTimeout, nameof(options.ConnectionTimeout));
+
+        if (options.EventQueueCapacity <= 0)
+        {
+            throw new ArgumentException("EventQueueCapacity must be positive.", nameof(options));
+        }
+
+        if (options.EventQueueMaxBytes <= 0)
+        {
+            throw new ArgumentException("EventQueueMaxBytes must be positive.", nameof(options));
+        }
+
+        if (options.MaxMessageSize <= 0)
+        {
+            throw new ArgumentException("MaxMessageSize must be positive.", nameof(options));
+        }
+        ValidateTimeout(options.DispatchDrainTimeout, nameof(options.DispatchDrainTimeout));
+    }
+
+    private static void ValidateTimeout(TimeSpan value, string name)
+    {
+        if (value <= TimeSpan.Zero || value > ReconnectBackoff.MaxDelay)
+        {
+            throw new ArgumentException(
+                $"{name} must be positive and must not exceed {ReconnectBackoff.MaxDelay}.",
+                nameof(value)
+            );
+        }
     }
 }

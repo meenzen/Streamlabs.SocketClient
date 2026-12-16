@@ -47,6 +47,39 @@ Now you're ready to set up the client. These examples show how to set up the cli
 - [Basic Example](https://github.com/meenzen/Streamlabs.SocketClient/tree/main/src/Streamlabs.SocketClient.Example/Program.cs)
 - [Advanced Example (Worker Service with DI)](https://github.com/meenzen/Streamlabs.SocketClient/tree/main/src/Streamlabs.SocketClient.AdvancedExample)
 
+## Connection Handling
+
+The client implements the Socket.IO protocol used by Streamlabs itself and has no third-party dependencies.
+It is built for long-running services:
+
+- Lost connections are re-established automatically, with exponential backoff (1s doubling up to 30s, with jitter).
+  The client keeps retrying until you call `DisconnectAsync`.
+- Heartbeats detect dead ("half-open") connections, which would otherwise never report an error.
+- Connection attempts, handshakes and sends are bounded by `ConnectionTimeout`.
+- Event handlers run on a dedicated queue: a slow or throwing handler won't block or break the connection.
+  If handlers fall too far behind (`EventQueueCapacity` / `EventQueueMaxBytes`), events are dropped with a warning
+  instead of growing memory without bounds.
+
+`ConnectAsync` waits for the first connection attempt. If that attempt fails and reconnection is enabled, it does not
+throw: the client keeps trying in the background. With `Reconnection = false` it throws a `StreamlabsConnectionException`.
+Use `IsConnected` to check whether the client is connected right now, for example in a health check.
+
+`DisconnectAsync` delivers events that were already received before it returns, waiting at most `DispatchDrainTimeout`.
+It is safe to call from an event handler. `Dispose` stops immediately and discards undelivered events.
+
+| Option                 | Default                          | Description                                          |
+|------------------------|----------------------------------|------------------------------------------------------|
+| `Token`                |                                  | Your Socket API token.                               |
+| `Url`                  | `https://sockets.streamlabs.com` | The Streamlabs socket API URL.                       |
+| `Reconnection`         | `true`                           | Reconnect automatically after failures.              |
+| `ReconnectionDelay`    | `00:00:01`                       | Initial delay between attempts, doubles per failure. |
+| `ReconnectionDelayMax` | `00:00:30`                       | Maximum delay between attempts.                      |
+| `ConnectionTimeout`    | `00:00:20`                       | Timeout for connecting and sending.                  |
+| `DispatchDrainTimeout` | `00:00:05`                       | How long `DisconnectAsync` waits for event handlers. |
+| `EventQueueCapacity`   | `10000`                          | Max queued events; the oldest are dropped beyond it. |
+| `EventQueueMaxBytes`   | `67108864` (64 MB)               | Max size of queued events; new ones are dropped.     |
+| `MaxMessageSize`       | `16777216` (16 MB)               | Max size of a single message from the server.        |
+
 ## Contributing
 
 Pull requests are welcome. Please use [Conventional Commits](https://www.conventionalcommits.org/) to keep
@@ -60,7 +93,7 @@ tool to capture events and save them to a file.
 ## Acknowledgements
 
 - [Streamlabs API Documentation](https://dev.streamlabs.com/docs/socket-api)
-- [SocketIOClient](https://github.com/doghappy/socket.io-client-csharp) by [@doghappy](https://github.com/doghappy) is a great library for working with SocketIO servers in C#.
+- [SocketIOClient](https://github.com/doghappy/socket.io-client-csharp) by [@doghappy](https://github.com/doghappy) was used by earlier versions of this library.
 - [Streamlabs-Events-Receiver](https://github.com/ocgineer/Streamlabs-Events-Receiver) by [@ocgineer](https://github.com/ocgineer) is a similar project that served as inspiration for this one.
 
 ## License
