@@ -4,39 +4,6 @@ using System.Text.Json;
 
 namespace Streamlabs.SocketClient.Transport;
 
-internal enum PacketKind
-{
-    Unknown,
-
-    // Engine.IO packets
-    Open,
-    Close,
-    Ping,
-    Pong,
-    Noop,
-
-    // Socket.IO packets (wrapped in an Engine.IO "message" packet)
-    Connect,
-    Disconnect,
-    Event,
-    Ack,
-    Error,
-    Binary,
-}
-
-internal sealed record Packet(
-    PacketKind Kind,
-    string Payload = "",
-    string SocketNamespace = SocketIoProtocol.DefaultNamespace,
-    string? EventName = null,
-    int? AckId = null
-)
-{
-    public bool IsDefaultNamespace => SocketNamespace == SocketIoProtocol.DefaultNamespace;
-}
-
-internal sealed record EngineIoHandshake(string SessionId, TimeSpan PingInterval, TimeSpan PingTimeout);
-
 /// <summary>
 /// Minimal implementation of the Engine.IO v3 / Socket.IO v2 wire protocol over a WebSocket transport,
 /// which is what the Streamlabs socket API speaks.
@@ -194,7 +161,7 @@ internal static class SocketIoProtocol
             '0' => new Packet(PacketKind.Connect, data, ns),
             '1' => new Packet(PacketKind.Disconnect, data, ns),
             '2' => ParseEvent(text, data, ns, ackId),
-            '3' => new Packet(PacketKind.Ack, data, ns, AckId: ackId),
+            '3' => new Packet(PacketKind.Ack, data, ns, ackId: ackId),
             '4' => new Packet(PacketKind.Error, data, ns),
             _ => new Packet(PacketKind.Unknown, text, ns),
         };
