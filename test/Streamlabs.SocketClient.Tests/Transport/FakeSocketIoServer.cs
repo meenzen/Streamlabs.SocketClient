@@ -151,6 +151,11 @@ public sealed class FakeConnection(WebSocket socket, ServerBehavior behavior, in
                 CancellationToken.None
             );
         }
+        catch (Exception e) when (e is WebSocketException or ObjectDisposedException && _closed.Task.IsCompleted)
+        {
+            // The client can receive the message, react to it and close the connection before this send completes,
+            // for example when an event handler disconnects. The message was delivered, so this is not a failure.
+        }
         finally
         {
             _sendLock.Release();

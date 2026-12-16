@@ -275,6 +275,7 @@ internal sealed class SocketIoSession : IDisposable
         }
         catch (Exception e)
         {
+            // Any exception means this connection attempt failed or the connection was lost: always reconnect.
             failure = e;
         }
 
