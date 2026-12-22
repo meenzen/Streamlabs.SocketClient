@@ -13,7 +13,7 @@
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3" />
     <PackageReference Include="NSubstitute" Version="6.2.0" />
-    <PackageReference Include="TUnit" Version="1.95.9" />
+    <PackageReference Include="TUnit" Version="1.95.10" />
   </ItemGroup>
   <ItemGroup>
     <!-- Used to host a fake Socket.IO server for the connection tests. -->
